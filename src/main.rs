@@ -133,6 +133,10 @@ struct Cli {
     /// With a snippet, refuse words beyond its placeholders instead of appending them
     #[arg(long = "strict-values")]
     strict: bool,
+    /// With --expand, keep secrets as references: the caller puts
+    /// TERMIGHT_SECRET_<name> in the program's environment (the launcher's terminal)
+    #[arg(long = "secrets-in-env", requires = "expand")]
+    secrets_in_env: bool,
     /// With --stream, run on a pseudo-terminal and keep colors
     #[arg(long)]
     color: bool,
@@ -148,6 +152,7 @@ struct Opts {
     mode: Mode,
     stream: bool,
     strict: bool,
+    secrets_in_env: bool,
     color: bool,
     cwd: Option<PathBuf>,
     text: String,
@@ -177,6 +182,7 @@ impl Cli {
             mode,
             stream: self.stream,
             strict: self.strict,
+            secrets_in_env: self.secrets_in_env,
             color: self.color,
             // An empty folder means none, as before: the home folder.
             cwd: self.cwd.filter(|d| !d.is_empty()).map(PathBuf::from),
@@ -238,7 +244,12 @@ fn main() {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
-            match e.script() {
+            let script = if o.secrets_in_env {
+                Ok(e.script_with_secret_references())
+            } else {
+                e.script()
+            };
+            match script {
                 Ok(script) => println!("{script}"),
                 Err(error) => {
                     eprintln!("{error}");

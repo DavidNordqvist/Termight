@@ -135,8 +135,13 @@ enum Runner {
     /// refuses (say, a placeholder inside `$(( ))`) is a failure carrying the
     /// core's reason: never fall back to the typed line, which would run the
     /// snippet's name and values as a command.
-    static func expand(_ line: String, environment extra: [String: String] = [:]) async -> Result<String, ExpandFailure> {
-        guard let run = core(["--expand", "--", line], extra)
+    /// `secretsInEnvironment`: the script goes to the bar's own terminal,
+    /// which gets the secrets in its environment, so a snippet with secrets
+    /// is allowed (they stay references). Terminal gets no such environment.
+    static func expand(_ line: String, environment extra: [String: String] = [:],
+                       secretsInEnvironment: Bool = false) async -> Result<String, ExpandFailure> {
+        let flags = secretsInEnvironment ? ["--expand", "--secrets-in-env"] : ["--expand"]
+        guard let run = core(flags + ["--", line], extra)
         else { return .failure(ExpandFailure(reason: "termight-core missing")) }
         let r = await run.result()
         let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -164,28 +169,67 @@ enum Runner {
     }
 }
 
+/// Starting the core and starting a program in the bar's terminal (a fork)
+/// must not overlap: the forked program would get a copy of the core's
+/// pipe, and the core's output would not end until that program did. The
+/// lock covers a pipe's creation through the core's start; the terminal
+/// marks every file it has open close-on-exec under it.
+enum Spawning {
+    static let lock = NSLock()
+
+    static func exclusive<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}
+
+/// Signalled by `Process.terminationHandler`. `waitUntilExit()` is not used:
+/// it can miss the end of a process that has ended, and then never return
+/// (seen with programs running in the bar's tabs), which left the bar
+/// unable to run anything.
+final class ExitSignal: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+
+    init(_ process: Process) {
+        process.terminationHandler = { [done] _ in done.signal() }
+    }
+
+    /// Returns once the process has ended; again at once on later calls.
+    func wait() {
+        done.wait()
+        done.signal()
+    }
+}
+
 /// One termight-core process with its output collected at the end.
 /// `cancel()` sends SIGTERM, which the core turns into a process-group kill.
 final class CoreRun: @unchecked Sendable {
     private let process = Process()
-    private let pipe = Pipe()
+    private let pipe: Pipe
+    private let exit: ExitSignal
 
     init(arguments: [String], environment: [String: String] = [:]) throws {
         guard let exe = Runner.executable else { throw Runner.Missing() }
         process.executableURL = exe
         process.arguments = arguments
         process.environment = Runner.processEnvironment(environment)
+        process.standardInput = FileHandle.nullDevice
+        exit = ExitSignal(process)
+        // From the pipe's creation until the core has started: see Spawning.
+        Spawning.lock.lock()
+        defer { Spawning.lock.unlock() }
+        pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        process.standardInput = FileHandle.nullDevice
         try process.run()
     }
 
     func result() async -> (status: Int32, output: String) {
         await withCheckedContinuation { cont in
-            DispatchQueue.global().async { [process, pipe] in
+            DispatchQueue.global().async { [process, pipe, exit] in
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
+                exit.wait()
                 cont.resume(returning: (process.terminationStatus, String(decoding: data, as: UTF8.self)))
             }
         }
@@ -206,9 +250,10 @@ final class StreamRun: @unchecked Sendable {
     }
 
     private let process = Process()
-    private let out = Pipe()
-    private let meta = Pipe()
+    private let out: Pipe
+    private let meta: Pipe
     private let outputDone = DispatchSemaphore(value: 0)
+    private let exit: ExitSignal
     private var pending = Data()  // bytes of a UTF-8 character split across reads
 
     /// `color`: run on a pseudo-terminal and keep color codes (see Ansi).
@@ -218,9 +263,14 @@ final class StreamRun: @unchecked Sendable {
         process.executableURL = exe
         process.arguments = ["--stream"] + (color ? ["--color"] : []) + ["--cwd", cwd, "--", command]
         process.environment = Runner.processEnvironment(environment)
+        process.standardInput = FileHandle.nullDevice
+        exit = ExitSignal(process)
+        // From the pipes' creation until the core has started: see Spawning.
+        Spawning.lock.lock()
+        defer { Spawning.lock.unlock() }
+        (out, meta) = (Pipe(), Pipe())
         process.standardOutput = out
         process.standardError = meta
-        process.standardInput = FileHandle.nullDevice
 
         out.fileHandleForReading.readabilityHandler = { [self] handle in
             let data = handle.availableData
@@ -255,7 +305,7 @@ final class StreamRun: @unchecked Sendable {
         await withCheckedContinuation { cont in
             DispatchQueue.global().async { [self] in
                 let data = meta.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
+                exit.wait()
                 _ = outputDone.wait(timeout: .now() + 2)  // let the last output chunk land first
                 var m = Meta()
                 for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {

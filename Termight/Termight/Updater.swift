@@ -253,15 +253,20 @@ enum UpdateInstaller {
     @discardableResult
     static func run(_ exe: String, _ args: [String]) throws -> (status: Int32, output: String) {
         let p = Process()
-        let pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         p.standardInput = FileHandle.nullDevice
-        p.standardOutput = pipe
-        p.standardError = pipe
-        try p.run()
+        let exit = ExitSignal(p)  // not waitUntilExit: see ExitSignal
+        // From the pipe's creation until the start: see Spawning.
+        let pipe = try Spawning.exclusive {
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            try p.run()
+            return pipe
+        }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        exit.wait()
         return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }

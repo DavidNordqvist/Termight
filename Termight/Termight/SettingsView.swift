@@ -339,7 +339,7 @@ private struct CommandSettings: View {
     @ObservedObject private var state = AppState.shared
 
     @AppStorage(Prefs.requireValid) private var requireValid = true
-    @AppStorage(Prefs.openInteractiveInTerminal) private var openInteractive = true
+    @AppStorage(Prefs.interactiveIn) private var interactiveIn = "bar"
     @AppStorage(Prefs.loadShellRC) private var loadShellRC = false
     @AppStorage(Prefs.allowShortcuts) private var allowShortcuts = false
     @AppStorage(Prefs.timeout) private var timeout = 300
@@ -356,8 +356,13 @@ private struct CommandSettings: View {
                      ? "Return runs commands with a green dot. ⇧Return runs anything."
                      : "Return runs whatever you type.")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("Open interactive commands in Terminal", isOn: $openInteractive)
-                Text("vim, ssh, top, sudo, git commit without -m and similar get a blue dot and open in Terminal. ⌘Return opens any command there.")
+                Picker("Run interactive commands", selection: $interactiveIn) {
+                    Text("In the bar").tag("bar")
+                    Text("In Terminal").tag("terminal")
+                }
+                Text(interactiveIn == "bar"
+                     ? "vim, ssh, top, sudo, git commit without -m and similar get a blue dot and run in a terminal inside the bar, with buttons for their common keys. ⌘Return opens any command in Terminal."
+                     : "vim, ssh, top, sudo, git commit without -m and similar get a blue dot and open in Terminal. ⇧Return runs one in the bar instead.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Allow Spotlight and Shortcuts to run commands", isOn: $allowShortcuts)
                 Text("Off: the Run Command and Run Snippet actions do nothing. On: they run with no confirmation, including from a shortcut or automation you did not write yourself.")

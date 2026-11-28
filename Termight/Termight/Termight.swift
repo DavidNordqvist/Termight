@@ -86,6 +86,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         StatusCommands.shared.start()
     }
 
+    /// Quitting closes the programs running in the bar's tabs. If one can
+    /// lose work (vim with changes, a Python session, ssh), ask first, as
+    /// Terminal does; viewers like less or top just close.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let launcher = AppState.shared.launcher
+        let risky = launcher.liveSessions.filter(\.mayLoseWork)
+        guard let first = risky.first else { return .terminateNow }
+        let names = risky.map { $0.program ?? "a program" }
+        let list = names.count == 1 ? names[0]
+            : names.dropLast().joined(separator: ", ") + " and " + names.last!
+        launcher.show(session: first)
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Quit Termight while \(list) \(names.count == 1 ? "is" : "are") running?"
+        alert.informativeText = names.count == 1
+            ? "\(list) in the bar will be closed, and anything unsaved in it may be lost."
+            : "Their tabs in the bar will be closed, and anything unsaved in them may be lost."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        return launcher.ask(alert) == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     /// Quitting must not leave commands running with nothing to show or stop them.
     func applicationWillTerminate(_ notification: Notification) {
         AppState.shared.jobs.cancelAll()

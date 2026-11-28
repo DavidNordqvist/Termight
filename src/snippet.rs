@@ -185,6 +185,13 @@ impl Expansion {
         if !self.secrets.is_empty() {
             return Err("a snippet with a secret runs only in Termight, not in Terminal".into());
         }
+        Ok(self.script_with_secret_references())
+    }
+
+    /// The same, but a secret stays a reference (`${TERMIGHT_SECRET_<name>}`):
+    /// for the launcher's own terminal, which puts the values in the
+    /// program's environment. The script never holds a secret's value.
+    pub fn script_with_secret_references(&self) -> String {
         let mut out = String::new();
         for (name, value) in &self.env {
             out.push_str(&format!(
@@ -193,7 +200,7 @@ impl Expansion {
             ));
         }
         out.push_str(&self.command);
-        Ok(out)
+        out
     }
 }
 
@@ -1304,6 +1311,11 @@ mod tests {
         assert!(e.command.contains("${TERMIGHT_SECRET_token}"));
         assert!(e.env.iter().all(|(k, _)| !k.starts_with(SECRET_PREFIX)));
         assert!(e.script().is_err(), "never written to a Terminal script");
+        let kept = e.script_with_secret_references();
+        assert!(
+            kept.contains("${TERMIGHT_SECRET_token}"),
+            "the launcher's terminal gets a reference"
+        );
         for shell in shells() {
             let out = Command::new(shell)
                 .args(["-c", "eval \"$1\"", "termight", &e.command])

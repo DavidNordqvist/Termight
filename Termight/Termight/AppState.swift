@@ -19,7 +19,8 @@ enum Prefs {
     static let timeout = "timeout"
     static let maxLines = "maxLines"
     static let requireValid = "requireValid"
-    static let openInteractiveInTerminal = "openInteractiveInTerminal"
+    /// Where a command that needs a real terminal runs: "bar" or "terminal".
+    static let interactiveIn = "interactiveIn"
     static let loadShellRC = "loadShellRC"
     static let notifyOnFinish = "notifyOnFinish"
     static let allowShortcuts = "allowShortcuts"
@@ -56,7 +57,7 @@ enum Prefs {
             timeout: 300,  // launcher streams output and can be cancelled, so allow long runs
             maxLines: 500,
             requireValid: true,
-            openInteractiveInTerminal: true,
+            interactiveIn: "bar",
             loadShellRC: false,
             notifyOnFinish: true,
             // Off until the user says so: a shortcut can run without anyone looking.

@@ -85,10 +85,12 @@ jobs:
 
       - name: Build app
         # The Xcode project builds and embeds the Rust core itself. Ad-hoc
-        # signed ("-"): CI only needs to prove the app builds.
+        # signed ("-"): CI only needs to prove the app builds. SwiftTerm's
+        # build plugin only writes its version info into a source file.
         run: |
           xcodebuild -project Termight/Termight.xcodeproj -scheme Termight \
-            -configuration Release -derivedDataPath "$RUNNER_TEMP/derived" -quiet build \
+            -configuration Release -derivedDataPath "$RUNNER_TEMP/derived" \
+            -skipPackagePluginValidation -quiet build \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
 
       - name: Verify app

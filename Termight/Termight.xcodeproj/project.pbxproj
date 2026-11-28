@@ -20,6 +20,9 @@
 		373623356DF1FDD94D3CF509 /* Secrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 959FC56938E86262F095BB5D /* Secrets.swift */; };
 		E547FE2952B17985ABDA3F84 /* StatusCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = D96E56782635DFF4F4CD1EAB /* StatusCommands.swift */; };
 		CE2C6F10750202DB1596EDB2 /* FinderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F0C4DAA8A0F65CF1CA181B9 /* FinderService.swift */; };
+		5E1A7E0000000000000000A1 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 5E1A7E0000000000000000A3 /* SwiftTerm */; };
+		5E1A7E0000000000000000B1 /* LiveTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1A7E0000000000000000B2 /* LiveTerminal.swift */; };
+		5E1A7E0000000000000000C1 /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5E1A7E0000000000000000C2 /* ThirdPartyNotices.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -38,7 +41,20 @@
 		D96E56782635DFF4F4CD1EAB /* StatusCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusCommands.swift; sourceTree = "<group>"; };
 		9F0C4DAA8A0F65CF1CA181B9 /* FinderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderService.swift; sourceTree = "<group>"; };
 		A86E39BB6161B1D1DBD05715 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5E1A7E0000000000000000B2 /* LiveTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTerminal.swift; sourceTree = "<group>"; };
+		5E1A7E0000000000000000C2 /* ThirdPartyNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ThirdPartyNotices.txt; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5E1A7E0000000000000000A2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5E1A7E0000000000000000A1 /* SwiftTerm in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		A081DE77066712DAAB558167 = {
@@ -66,6 +82,8 @@
 				959FC56938E86262F095BB5D /* Secrets.swift */,
 				66EFE9ABF1AD68652E8A876E /* Ansi.swift */,
 				A1B2C3D4E5F60718293A4B5C /* Updater.swift */,
+				5E1A7E0000000000000000B2 /* LiveTerminal.swift */,
+				5E1A7E0000000000000000C2 /* ThirdPartyNotices.txt */,
 			);
 			path = Termight;
 			sourceTree = "<group>";
@@ -87,6 +105,7 @@
 			buildPhases = (
 				0FB91EDC0227A05160D5C50F /* Build Rust core */,
 				3025A928675BA4031EB9CABD /* Sources */,
+				5E1A7E0000000000000000A2 /* Frameworks */,
 				5FF94AF4DBF42C7E689F4662 /* Resources */,
 				4C4CD2687E00375BEAA80DA1 /* Embed Rust core */,
 			);
@@ -96,6 +115,7 @@
 			);
 			name = Termight;
 			packageProductDependencies = (
+				5E1A7E0000000000000000A3 /* SwiftTerm */,
 			);
 			productName = Termight;
 			productReference = 92D4DAD7B0751704569405F2 /* Termight.app */;
@@ -125,6 +145,9 @@
 			);
 			mainGroup = A081DE77066712DAAB558167;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5E1A7E0000000000000000A4 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = C353DADCA4EBE7BA3936403F /* Products */;
 			projectDirPath = "";
@@ -141,6 +164,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CC189F87F463F0EC80A2AC79 /* Assets.xcassets in Resources */,
+				5E1A7E0000000000000000C1 /* ThirdPartyNotices.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -192,6 +216,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5E1A7E0000000000000000B1 /* LiveTerminal.swift in Sources */,
 				5F2593348922D0D4E44EBC32 /* AppState.swift in Sources */,
 				BD84DF7F7FC04F6BFF92A3A7 /* Core.swift in Sources */,
 				9006DF3654DA2E5B90B2B75E /* Extras.swift in Sources */,
@@ -288,7 +313,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ca.nordqvist.termight;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 5.0;
@@ -317,7 +342,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ca.nordqvist.termight;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 5.0;
@@ -409,6 +434,24 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+/* Begin XCRemoteSwiftPackageReference section */
+		5E1A7E0000000000000000A4 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {
+				kind = exactVersion;
+				version = 1.99.3;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5E1A7E0000000000000000A3 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5E1A7E0000000000000000A4 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 444A199F45A164946F5770C4 /* Project object */;
 }

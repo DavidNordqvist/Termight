@@ -21,8 +21,8 @@ does under the hood, and the limits worth knowing about.
 | ⌘P | Pin the bar so it stays open and on top |
 | Esc | Cancel or stop the running command, then clear, then close |
 
-The dot next to what you type: green runs, blue opens in Terminal (or is a
-snippet that will ask for values), orange isn't a command. With "Only run
+The dot next to what you type: green runs, blue needs a real terminal (or is
+a snippet that will ask for values), orange isn't a command. With "Only run
 recognized commands" on (the default), Return won't run an orange line;
 ⇧Return will.
 
@@ -31,6 +31,66 @@ right edge for half the screen, a corner for a quarter, the top for the whole
 screen. Drag it away from the edge and it goes back to its earlier size. It
 follows System Settings → Desktop & Dock (tiling on or off, and margins), and
 an edge shared with another display doesn't tile.
+
+## Interactive commands
+
+A command that needs a real terminal (`vim`, `ssh`, `top`, `python3`, `sudo`
+asking for a password, `git commit` without `-m`) runs in a terminal inside
+the bar. Type in it as you would in Terminal.
+
+- Under the terminal, a row of buttons does the running program's common
+  tasks: Save, Save and quit or Quit without saving in vim, Quit and Search in
+  `less` and `man`, Exit in a Python or Node prompt, Disconnect in `ssh`. Each
+  button shows the keys it types, so they double as a reminder. The row
+  follows the program in front, so `git log` gets the `less` buttons.
+- The stop button at the top right ends the program. Unsaved work in it is
+  lost.
+- The tab row under the input is always there. The Commands tab comes first:
+  the bar's usual output, history and messages. Each interactive program gets
+  a tab of its own, up to 8. Type another command at the top while one runs:
+  an interactive one opens a new tab, any other runs in the Commands tab. The
+  other programs keep running in their tabs.
+- ⌘T, or the + after the tabs, opens the next command in a new tab. The input
+  shows "new tab": type a command or snippet and Return runs it in a tab of
+  its own, in the bar's current folder, even one that isn't interactive. That
+  suits a dev server such as `npm run dev`. Its tab closes when it ends, and
+  its output becomes a finished job.
+- Return with nothing typed, or ⌘T a second time, opens a tab with your shell
+  (zsh or bash) at its prompt instead. Esc leaves new-tab mode. ⌘Return still
+  opens the command in Terminal, and ⌥Return still watches it in the bar.
+- Tab keys: ⌘1 goes to the Commands tab, ⌘2 to ⌘9 go to the other tabs in
+  order, ⌃Tab and ⌃⇧Tab go to the next and previous tab, and ⌘W closes the
+  program's tab. Clicking a tab works too, and its × closes it.
+- In a narrow bar the tabs and the key buttons scroll sideways: an arrow at
+  the left or right end shows there are more, and clicking it scrolls. The
+  tab you're on is kept in view, and the terminal's text wraps to the bar's
+  width.
+- Closing a tab stops its program. If that could lose work (an editor, a
+  Python or `ssh` session), it asks first. A shell at its prompt just closes.
+- When it ends, its tab closes and what it left on screen becomes a normal
+  finished job, shown in the Commands tab if its tab was in front: copy,
+  find, compare, keep and history work on it. A full-screen program such as
+  vim or `top` leaves little, since it draws on a screen of its own. A Python
+  or `ssh` session leaves its transcript: the screen and up to 20,000 lines
+  above it, within the 1 MB a job's log can hold.
+- It uses the window's theme: text color, the 16 terminal colors, and the
+  bar's background at its opacity. A program that paints its own background
+  (a vim color scheme, `htop`) stays as see-through as the bar.
+- It runs your login shell with its startup files, as Terminal does, so
+  aliases and functions work.
+- Quitting Termight while programs run asks first if any could lose work
+  (an editor, a Python or `ssh` session), naming them. A viewer such as
+  `less`, `man` or `top` just closes.
+- A snippet with a secret runs there too: the secret is in the program's
+  environment, never in a script. If the program prints it, it shows on the
+  terminal's screen; the saved job has `••••` instead.
+- ⌃R, ⌘K and the bar's other shortcuts go to the program while its tab is in
+  front. Only ⌘P (pin) and the tab keys stay with the bar.
+- Programs can't read or replace your clipboard by printing escape codes
+  (OSC 52), as some terminals allow.
+
+To open these in Terminal instead, set Settings → Commands → "Run interactive
+commands" to In Terminal. ⇧Return then runs one in the bar.
 
 ## Snippets
 
@@ -124,10 +184,9 @@ they would in Terminal. Programs that only color for a terminal (`ls`, `git`,
 - Only colors and styles come through. Cursor movement is dropped, so
   full-screen and multi-line progress displays look rough. A one-line
   progress bar that redraws with `\r` shows only its latest state.
-- There's still no keyboard input and no controlling terminal, so `sudo`
-  password prompts and the like still need Terminal.
-- A command that needs a real terminal, forced to run here with ⇧Return,
-  runs without colors, so a pager prints and ends instead of waiting.
+- There's no keyboard input. A command that needs it (`sudo` asking for a
+  password, a pager, an editor) is recognized and runs in the bar's own
+  terminal instead (see Interactive commands).
 - Copy (⇧⌘C) and the logs are plain text.
 - Turn colors off to run commands on a plain pipe, as earlier versions did.
 

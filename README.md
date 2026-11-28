@@ -12,7 +12,8 @@ floating bar.
 
 - Runs commands from a hotkey bar, with color output, history (⌃R) and Tab completion
 - Tells you before you press Return whether a command will work
-- Opens anything that needs a real terminal (`vim`, `ssh`, `top`) in Terminal
+- Runs anything that needs a real terminal (`vim`, `ssh`, `top`) in a terminal
+  inside the bar, with buttons for each program's common keys
 - Runs several commands at once and lists them in the menu bar
 - Watches a command with ⌥Return, rerunning it every few seconds
 - Keeps a command's output in the menu bar, like your IP or a build status
@@ -23,7 +24,7 @@ floating bar.
 
 | Needs a real terminal | Search history with ⌃R |
 |---|---|
-| ![Blue dot: opens in Terminal](docs/images/terminal.png) | ![History search](docs/images/search.png) |
+| ![Blue dot: needs a real terminal](docs/images/terminal.png) | ![History search](docs/images/search.png) |
 
 ## Snippets
 
@@ -74,4 +75,5 @@ Set your team in Xcode first (Signing & Capabilities). A free Apple ID works.
 
 ## License
 
-[GPL 3](LICENSE).
+[GPL 3](LICENSE). The app includes [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
+(MIT license, see [ThirdPartyNotices.txt](Termight/Termight/ThirdPartyNotices.txt)).

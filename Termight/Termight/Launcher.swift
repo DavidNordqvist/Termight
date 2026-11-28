@@ -11,7 +11,8 @@ import Carbon.HIToolbox
 import SwiftUI
 
 // Hotkey launcher: a Spotlight-style panel where everything typed is a shell command.
-//   Return        run (or hand off to Terminal if the command needs a real terminal)
+//   Return        run (a command that needs a real terminal runs in the bar's terminal,
+//                 or in Terminal if Settings says so)
 //   ⇧Return       run here even if the check says no
 //   ⌘Return       open in Terminal
 //   ⌥Return       watch: run it again every few seconds, changed lines highlighted
@@ -42,13 +43,31 @@ final class Launcher: NSObject, NSWindowDelegate {
         host.sizingOptions = []  // the window decides its size, not the content
         panel.contentView = ResizableContainer(content: host, minSize: Self.minSize)
         panel.delegate = self
-        panel.shouldHideOnResignKey = { [weak self] in !(self?.model.pinned ?? false) }
+        // Not while an alert about a tab is up: the bar stays behind it.
+        panel.shouldHideOnResignKey = { [weak self] in !(self?.model.pinned ?? false) && !(self?.model.asking ?? false) }
         model.onHide = { [weak self] in
             guard let self, !self.model.pinned else { return }
             self.hide()
         }
         model.isVisible = { [weak self] in self?.panel.isVisible ?? false }
+        model.window = { [weak self] in self?.panel }
         hotKey.action = { [weak self] in self?.toggle() }
+        // ⌃Tab and ⌃⇧Tab switch tabs. Matched by key code here, before the
+        // window or the terminal sees them: as a SwiftUI shortcut the
+        // shifted one (a back-tab) isn't told apart reliably.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, e.window === self.panel, self.handleTabKey(e) else { return e }
+            return nil
+        }
+    }
+
+    /// ⌃Tab: the next tab; ⌃⇧Tab: the previous. Only with programs in tabs.
+    func handleTabKey(_ e: NSEvent) -> Bool {
+        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard e.keyCode == 48, mods == .control || mods == [.control, .shift],
+              !model.sessions.isEmpty else { return false }
+        model.cycleTab(mods.contains(.shift) ? -1 : 1)
+        return true
     }
 
     /// Re-registers the global hotkey. Returns false if another app owns it.
@@ -72,6 +91,7 @@ final class Launcher: NSObject, NSWindowDelegate {
         } else {
             panel.makeKeyAndOrderFront(nil)
             model.refocus()
+            model.live?.focus()
         }
     }
 
@@ -81,9 +101,23 @@ final class Launcher: NSObject, NSWindowDelegate {
         model.prepareForShow(prefill: prefill, job: job, files: files, cwd: cwd)
         if !panel.isVisible { place() }
         panel.makeKeyAndOrderFront(nil)
+        model.live?.focus()
     }
 
     func hide() { panel.orderOut(nil) }
+
+    /// The programs running in the bar's terminal tabs.
+    var liveSessions: [LiveSession] { model.sessions }
+
+    /// Brings the bar up on a program's tab (the quit warning).
+    func show(session: LiveSession) {
+        show()
+        model.selectTab(session.id)
+    }
+
+    /// Runs an alert about the bar's tabs with the bar kept on screen
+    /// behind it, then gives the bar the keyboard back.
+    func ask(_ alert: NSAlert) -> NSApplication.ModalResponse { model.ask(alert) }
 
     /// Restyles the shown output (the theme's colors changed).
     func restyle() { model.restyle() }
@@ -505,6 +539,8 @@ final class LauncherModel: ObservableObject {
         var line: String  // what was typed, e.g. "deploy" or "deploy staging"
         var fields: [Runner.SnippetField]  // every placeholder the typed words didn't reach, in order
         var mode: Submit
+        /// Asked for after ⌘T: the command opens in a new tab.
+        var newTab = false
         /// Secrets found in the Keychain or typed here, for the core.
         var env: [String: String]
         var values: [String] = []  // typed values (secrets go to `env` instead)
@@ -556,6 +592,16 @@ final class LauncherModel: ObservableObject {
         return q.isEmpty ? nil : q
     }
     @Published private(set) var message: Message?
+    /// Commands that need a real terminal, running in the bar (vim, ssh,
+    /// top): one tab each, oldest first.
+    @Published private(set) var sessions: [LiveSession] = []
+    /// The tab shown: a session's, or nil for the bar's own (the typed
+    /// command's output, history, messages).
+    @Published private(set) var currentTab: UUID?
+    /// The session shown, if a session's tab is.
+    var live: LiveSession? { currentTab.flatMap { id in sessions.first { $0.id == id } } }
+    /// Programs' tabs at most: ⌘2 to ⌘9 reach them all (⌘1 is the bar's own).
+    static let maxTabs = 8
     @Published private(set) var completions: [String] = []
     @Published private(set) var cwd: String
     @Published private(set) var focusToken = 0
@@ -566,6 +612,10 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var matchIndex = 0
 
     @Published private(set) var prompt: Prompt?
+    /// After ⌘T or +: the next command opens in a new tab (Return alone: a shell).
+    @Published private(set) var newTab = false
+    /// An alert about a tab is up: losing focus to it doesn't hide the bar.
+    private(set) var asking = false
     /// The highlighted choice while a `{name|a|b}` value is asked for.
     @Published private(set) var choiceIndex = 0
     /// Files from Finder for the next command (`{files}`, or added at its end).
@@ -580,6 +630,8 @@ final class LauncherModel: ObservableObject {
 
     var onHide: () -> Void = {}
     var isVisible: () -> Bool = { false }
+    /// The bar's window: there even before a tab's terminal is put in it.
+    var window: () -> NSWindow? = { nil }
 
     private var checkTask: Task<Void, Never>?
     private var routing = false
@@ -620,6 +672,7 @@ final class LauncherModel: ObservableObject {
             case .text: return "Value for \(p.current.name)…"
             }
         }
+        if newTab { return "Command for a new tab… (Return alone: \(Self.shellName))" }
         if !files.isEmpty { return "Command or snippet for \(files.count == 1 ? "1 file" : "\(files.count) files")…" }
         return "Type a command…"
     }
@@ -633,6 +686,12 @@ final class LauncherModel: ObservableObject {
     }
 
     func prepareForShow(prefill: String? = nil, job shown: Job? = nil, files: [String] = [], cwd: String? = nil) {
+        if shown != nil || prefill != nil || !files.isEmpty || cwd != nil {
+            // Something for the input (a job from the menu bar, Finder files,
+            // a Spotlight snippet): the bar's own tab, so typing goes there,
+            // not to a program. Programs keep running in theirs.
+            currentTab = nil
+        }
         if let shown {
             job = shown
             message = nil
@@ -647,6 +706,7 @@ final class LauncherModel: ObservableObject {
         findLines = []
         shownBeforeBrowsing = nil
         prompt = nil
+        newTab = false
         self.files = files
         if let first = files.first {
             // Run where the files are, as Finder shows them.
@@ -705,15 +765,21 @@ final class LauncherModel: ObservableObject {
             advancePrompt()
             return
         }
+        let inTab = newTab
+        if inTab && trimmed.isEmpty && mode != .terminal { return newShellTab() }
         guard !trimmed.isEmpty else { return }
+        newTab = false
         // A leading space is kept: it tells the core to leave the line out of history.
-        route((text.hasPrefix(" ") ? " " : "") + trimmed, mode)
+        route((text.hasPrefix(" ") ? " " : "") + trimmed, mode, newTab: inTab)
     }
 
     /// Checks `line` and sends it where it belongs: a prompt for missing snippet
     /// values, Terminal, a "not a command" note, or a job. `secrets`: values
     /// already found or typed; `files`: Finder files (default: the bar's).
-    private func route(_ line: String, _ mode: Submit, secrets: [String: String] = [:], files: [String]? = nil) {
+    /// `newTab`: after ⌘T, a command that would run as a job opens in a tab
+    /// instead (not a watch: that repeats in the bar).
+    private func route(_ line: String, _ mode: Submit, secrets: [String: String] = [:], files: [String]? = nil,
+                       newTab: Bool = false) {
         // One at a time: a second Return before the check answers must not start the command twice.
         guard !routing else { return }
         routing = true
@@ -735,15 +801,24 @@ final class LauncherModel: ObservableObject {
                     r = await Runner.check(line, cwd: dir, environment: env)
                 }
             }
+            // Whatever isn't a new tab or Terminal shows in the bar's own tab.
+            var leavesTab = true
             switch (r, mode) {
             case (.needs(let fields), _):
                 // Before Terminal too: a half-filled snippet can't run anywhere.
-                prompt = Prompt(line: line, fields: fields, mode: mode, env: secrets)
+                prompt = Prompt(line: line, fields: fields, mode: mode, newTab: newTab, env: secrets)
                 showField(fields[0])
+                leavesTab = false
             case (_, .terminal):
                 await handOff(line, env: env)
-            case (.interactive, .normal) where Prefs.d.bool(forKey: Prefs.openInteractiveInTerminal):
+                leavesTab = false
+            // After ⌘T the tab asked for wins over "Run interactive commands in Terminal".
+            case (.interactive, .normal) where !newTab && Prefs.d.string(forKey: Prefs.interactiveIn) == "terminal":
                 await handOff(line, env: env)
+                leavesTab = false
+            case (.interactive, .normal), (.interactive, .force):
+                await startLive(line, env: env)
+                leavesTab = false
             case (.interactive, .watch):
                 job = nil
                 message = Message(title: "✗ This command needs a real terminal, so it can't be watched here",
@@ -752,16 +827,21 @@ final class LauncherModel: ObservableObject {
                 if Prefs.d.bool(forKey: Prefs.requireValid) {
                     job = nil
                     message = Message(title: "✗ \(why)", detail: "⇧Return runs it anyway · ⌘Return opens it in Terminal")
+                } else if newTab && mode != .watch {
+                    await startLive(line, env: env)
+                    leavesTab = false
                 } else {
                     start(line, env: env, files: files, watch: mode == .watch)
                 }
-            case (.interactive, _):
-                // Forced to run here (⇧Return): no pseudo-terminal, so a pager or
-                // prompt sees no terminal and ends instead of waiting for the timeout.
-                start(line, env: env, files: files, watch: false, color: false)
             default:
-                start(line, env: env, files: files, watch: mode == .watch)
+                if newTab && mode != .watch {
+                    await startLive(line, env: env)
+                    leavesTab = false
+                } else {
+                    start(line, env: env, files: files, watch: mode == .watch)
+                }
             }
+            if leavesTab { currentTab = nil }
         }
     }
 
@@ -780,6 +860,155 @@ final class LauncherModel: ObservableObject {
             onHide()
             TerminalHandoff.open(script, typed: line, cwd: dir)
         }
+    }
+
+    /// Runs `line` in the bar's own terminal, in a new tab. Snippets are
+    /// expanded by the core first, exactly as for Terminal.
+    private func startLive(_ line: String, env: [String: String]) async {
+        guard sessions.count < Self.maxTabs else {
+            showFlash("\(Self.maxTabs) tabs at most: close one first (⌘W)")
+            return
+        }
+        switch await Runner.expand(line, environment: env, secretsInEnvironment: true) {
+        case .failure(let failure):
+            currentTab = nil
+            job = nil
+            message = Message(title: "✗ \(failure.reason)", detail: "Nothing was run")
+        case .success(let script):
+            // Again after the wait: tabs may have opened meanwhile.
+            guard sessions.count < Self.maxTabs else {
+                showFlash("\(Self.maxTabs) tabs at most: close one first (⌘W)")
+                return
+            }
+            remember(line)
+            text = ""
+            files = []
+            job = nil
+            message = nil
+            completions = []
+            let session = LiveSession(script: script, typed: line, cwd: cwd, environment: env)
+            session.onEnd = { [weak self] s, code, transcript in self?.liveEnded(s, code: code, transcript: transcript) }
+            sessions.append(session)
+            currentTab = session.id
+            session.start()
+        }
+    }
+
+    /// The program ended: its tab closes and its last screen becomes a
+    /// finished job, kept like any other. Shown in the bar if its tab was.
+    private func liveEnded(_ s: LiveSession, code: Int32?, transcript: String) {
+        guard let index = sessions.firstIndex(where: { $0 === s }) else { return }
+        let secs = Date().timeIntervalSince(s.startedAt)
+        let took = secs < 60 ? String(format: "%.1fs", secs) : LiveSessionView.elapsed(since: s.startedAt, now: Date())
+        let status: String
+        if s.stopped {
+            status = "✗ stopped · \(took)"
+        } else if let code {
+            status = code == 0 ? "✓ \(took)" : "✗ exit \(code) · \(took)"
+        } else {
+            status = "✗ ended by a signal · \(took)"
+        }
+        if !s.isShell { History.append(s.typed, status: status) }  // a ⌘T tab: nothing was typed
+        let finished = AppState.shared.jobs.addFinished(command: s.typed, status: status, startedAt: s.startedAt,
+                                                         cwd: s.cwd, output: transcript)
+        sessions.remove(at: index)
+        guard currentTab == s.id else {
+            // A tab in the background: say so where you are.
+            showFlash("\(s.program ?? LiveSession.firstWord(s.typed) ?? "A program") ended · its output is under Jobs in the menu bar")
+            return
+        }
+        currentTab = nil
+        job = finished
+        message = nil
+        if !isVisible() { unseenResult = true }
+        refocus()
+    }
+
+    // MARK: Tabs
+
+    /// Shows a session's tab, or the bar's own (nil), and gives it the keyboard.
+    func selectTab(_ id: UUID?) {
+        currentTab = id.flatMap { id in sessions.contains { $0.id == id } ? id : nil }
+        if currentTab != nil { newTab = false }
+        if let live { live.focus() } else { refocus() }
+    }
+
+    /// ⌘1: the bar's own tab; ⌘2 to ⌘9: the programs' tabs, in order.
+    func selectTab(number n: Int) {
+        if n == 1 { return selectTab(nil) }
+        guard sessions.indices.contains(n - 2) else { return }
+        selectTab(sessions[n - 2].id)
+    }
+
+    static var shellName: String { (LiveSession.shell as NSString).lastPathComponent }
+
+    /// ⌘T, the + tab: the next command opens in a new tab. Pressed again
+    /// with nothing typed, or Return alone: a tab with the user's shell.
+    func beginNewTab() {
+        guard sessions.count < Self.maxTabs else {
+            showFlash("\(Self.maxTabs) tabs at most: close one first (⌘W)")
+            return
+        }
+        if newTab && currentTab == nil && trimmed.isEmpty && prompt == nil { return newShellTab() }
+        exitSearch(restore: false)
+        if finding { exitFind() }
+        if prompt != nil {
+            // Half-typed values go too: a secret must not stay in plain text.
+            prompt = nil
+            setText("")
+        }
+        currentTab = nil
+        newTab = true
+        refocus()
+    }
+
+    /// A new tab with the user's shell, in the bar's folder.
+    func newShellTab() {
+        newTab = false
+        guard sessions.count < Self.maxTabs else {
+            showFlash("\(Self.maxTabs) tabs at most: close one first (⌘W)")
+            return
+        }
+        let session = LiveSession(script: nil, typed: Self.shellName, cwd: cwd, environment: [:])
+        session.onEnd = { [weak self] s, code, transcript in self?.liveEnded(s, code: code, transcript: transcript) }
+        sessions.append(session)
+        currentTab = session.id
+        session.start()
+    }
+
+    /// ⌃Tab, ⌃⇧Tab: the next or previous tab, the bar's own first.
+    func cycleTab(_ step: Int) {
+        let tabs: [UUID?] = [nil] + sessions.map(\.id)
+        let i = tabs.firstIndex(of: currentTab) ?? 0
+        selectTab(tabs[(i + step + tabs.count) % tabs.count])
+    }
+
+    /// ⌘W, a tab's ×: ends its program, asking first if that could lose work.
+    func closeTab(_ s: LiveSession) {
+        if s.mayLoseWork {
+            selectTab(s.id)
+            let name = s.program ?? "The program"
+            let alert = NSAlert()
+            alert.messageText = "Close the tab with \(name)?"
+            alert.informativeText = "\(name) will be stopped, and anything unsaved in it may be lost."
+            alert.addButton(withTitle: "Close")
+            alert.addButton(withTitle: "Cancel")
+            alert.buttons[1].keyEquivalent = "\u{1b}"
+            guard ask(alert) == .alertFirstButtonReturn else {
+                s.focus()
+                return
+            }
+        }
+        s.stop()
+    }
+
+    /// Runs `alert` with the bar kept on screen, then makes the bar key again.
+    func ask(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        asking = true
+        defer { asking = false }
+        let answer = alert.runModal()
+        window()?.makeKeyAndOrderFront(nil)
+        return answer
     }
 
     private func remember(_ line: String) {
@@ -841,21 +1070,27 @@ final class LauncherModel: ObservableObject {
         } else if prompt != nil {
             prompt = nil
             setText("")
+        } else if newTab {
+            newTab = false
         } else if shownBeforeBrowsing != nil {
             // Browsing history: Esc goes back, and never cancels a job it shows.
             historyIndex = nil
             setText("")
             endBrowsing(restore: true)
-        } else if let j = job, j.running {
+        } else if live == nil, let j = job, j.running {
+            // Only the job in view: not one hidden behind a program's tab.
             j.cancel()
         } else if !completions.isEmpty {
             completions = []
         } else if !files.isEmpty {
             files = []
         } else if pinned {
-            // Pinned bars don't close on Esc: clear what's shown instead.
-            job = nil
-            message = nil
+            // Pinned bars don't close on Esc: clear what's shown instead
+            // (not a program's tab: Stop or ⌘W ends that).
+            if live == nil {
+                job = nil
+                message = nil
+            }
         } else {
             onHide()
         }
@@ -902,7 +1137,8 @@ final class LauncherModel: ObservableObject {
         // placeholders in order. Routed like a typed line, so a snippet that needs a
         // real terminal (ssh {host}) still opens in Terminal. Secrets never join the line.
         routing = false
-        route(([p.line] + p.values.map(Self.shellQuote)).joined(separator: " "), p.mode, secrets: p.env)
+        route(([p.line] + p.values.map(Self.shellQuote)).joined(separator: " "), p.mode, secrets: p.env,
+              newTab: p.newTab)
     }
 
     /// Puts a field's default in the input; a choice's default is highlighted instead.
@@ -1019,8 +1255,8 @@ final class LauncherModel: ObservableObject {
 
     /// ⌘R: run the shown job's command again (secrets are looked up again).
     func rerun() {
-        guard let j = job, !searching, prompt == nil else { return }
-        routing = false
+        // route() lets one run at a time, so a held ⌘R can't start it twice.
+        guard let j = job, live == nil, !searching, prompt == nil else { return }
         route(j.command, j.watchEvery != nil ? .watch : .force, files: j.files)
     }
 
@@ -1246,6 +1482,8 @@ final class LauncherModel: ObservableObject {
 
 struct LauncherView: View {
     static let cornerRadius: CGFloat = 16
+    /// The bar's coordinate space, where the live terminal reports its frame.
+    static let space = "bar"
 
     @ObservedObject var model: LauncherModel
     @FocusState private var focused: Bool
@@ -1272,7 +1510,12 @@ struct LauncherView: View {
                 Divider()
                 completionList
             }
-            if let job = model.job {
+            TabStripView(model: model)
+            if let live = model.live {
+                Divider()
+                // One view per session: each tab's terminal keeps its own place.
+                LiveSessionView(session: live, model: model).id(live.id)
+            } else if let job = model.job {
                 Divider()
                 JobOutputView(job: job, model: model)
             } else if let m = model.message {
@@ -1284,8 +1527,11 @@ struct LauncherView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .coordinateSpace(name: Self.space)
         .background(WindowDragArea())
-        .background(LauncherBackground())
+        .backgroundPreferenceValue(LiveTerminalFrame.self) { hole in
+            LauncherBackground(hole: model.live == nil ? nil : hole)
+        }
         // On a custom color, text goes dark or light to stay readable.
         .environment(\.colorScheme, windowStyle == "custom"
                      ? (WindowLook.isLight(windowColor) ? .light : .dark) : colorScheme)
@@ -1299,8 +1545,42 @@ struct LauncherView: View {
         .background(shortcuts)
     }
 
-    /// Invisible buttons carrying the panel's ⌘/⌃ shortcuts.
-    private var shortcuts: some View {
+    /// Invisible buttons carrying the panel's ⌘/⌃ shortcuts. Key equivalents
+    /// reach these before the focused view, so while a program runs in the
+    /// bar only ⌘P stays: ⌃R (redo in vim, reverse search in a shell) and the
+    /// rest go to the program, and act on jobs, which aren't shown then.
+    @ViewBuilder private var shortcuts: some View {
+        if model.live != nil {
+            Button("") { model.pinned.toggle() }.keyboardShortcut("p", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        } else {
+            jobShortcuts
+        }
+        tabShortcuts
+    }
+
+    /// Tabs: ⌘T the next command in a new tab (again: a shell), ⌘W close the program's tab, ⌘1 the
+    /// bar's own tab, ⌘2–⌘9 a program's tab. (⌃Tab and ⌃⇧Tab:
+    /// Launcher.handleTabKey.)
+    private var tabShortcuts: some View {
+        Group {
+            Button("") { model.beginNewTab() }.keyboardShortcut("t", modifiers: .command)
+            if let live = model.live {
+                Button("") { model.closeTab(live) }.keyboardShortcut("w", modifiers: .command)
+            }
+            ForEach(1...LauncherModel.maxTabs + 1, id: \.self) { n in
+                Button("") { model.selectTab(number: n) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
+            }
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+
+    private var jobShortcuts: some View {
         Group {
             Button("") { model.copyOutput() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -1401,6 +1681,15 @@ struct LauncherView: View {
                 .background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                 .help("Snippet needs a value for \(p.current.label). Return accepts, Esc cancels.")
         } else if !model.searching && !model.finding {
+            if model.newTab {
+                Label("new tab", systemImage: "plus.square.on.square")
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .help("The next command opens in a new tab. Return alone opens \(LauncherModel.shellName); Esc cancels.")
+            }
             Text(model.cwdLabel)
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -1501,7 +1790,8 @@ struct LauncherView: View {
             case .valid(let info):
                 dot(.green, label: info.hasPrefix("snippet") ? info : nil, help: info)
             case .interactive(let info):
-                dot(.blue, label: "opens in Terminal", help: info)
+                dot(.blue, label: Prefs.d.string(forKey: Prefs.interactiveIn) == "terminal"
+                    ? "opens in Terminal" : "runs in a terminal here", help: info)
             case .needs(let fields):
                 dot(.blue, label: "asks for " + fields.map(\.label).joined(separator: " "),
                     help: "Return asks for each value (secrets come from the Keychain when they are there)")
@@ -1684,6 +1974,10 @@ final class HotKey {
 /// With a color, the frost follows the bar's color scheme (which follows the
 /// text), so dark text gets a light frost and the reverse.
 struct LauncherBackground: View {
+    /// The live terminal's frame: the color is left out there, because the
+    /// terminal paints it itself (under the program's own background colors).
+    var hole: CGRect? = nil
+
     @AppStorage(Prefs.windowStyle) private var style = "system"
     @AppStorage(Prefs.windowColor) private var color = WindowLook.defaultColor
     @AppStorage(Prefs.windowOpacity) private var opacity = 1.0
@@ -1692,11 +1986,33 @@ struct LauncherBackground: View {
     var body: some View {
         ZStack {
             if blur { Frost(opacity: opacity) }
-            if style == "custom" {
-                Rectangle().fill(WindowLook.color(color).opacity(opacity))
-            } else if !blur {
-                Rectangle().fill(Color(nsColor: .windowBackgroundColor).opacity(opacity))
+            if let tint = Self.tint(style: style, color: color, opacity: opacity, blur: blur) {
+                Rectangle().fill(tint)
+                    .mask {
+                        if let hole {
+                            Hole(hole: hole).fill(style: FillStyle(eoFill: true))
+                        } else {
+                            Rectangle()
+                        }
+                    }
             }
+        }
+    }
+
+    /// The color laid over the frost (or the desktop), at its opacity; nil
+    /// for the System look with blur, which is frost alone.
+    static func tint(style: String, color: String, opacity: Double, blur: Bool) -> Color? {
+        if style == "custom" { return WindowLook.color(color).opacity(opacity) }
+        return blur ? nil : Color(nsColor: .windowBackgroundColor).opacity(opacity)
+    }
+
+    /// Everything but `hole`.
+    private struct Hole: Shape {
+        let hole: CGRect
+        func path(in rect: CGRect) -> Path {
+            var p = Path(rect)
+            p.addRect(hole)
+            return p
         }
     }
 }

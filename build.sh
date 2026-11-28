@@ -12,7 +12,7 @@ set -euo pipefail
 cd "${0:A:h}/Termight"
 
 xcodebuild -project Termight.xcodeproj -scheme Termight -configuration Release \
-  -derivedDataPath build -allowProvisioningUpdates -quiet build \
+  -derivedDataPath build -allowProvisioningUpdates -skipPackagePluginValidation -quiet build \
   ${TERMIGHT_TEAM:+DEVELOPMENT_TEAM=$TERMIGHT_TEAM}
 
 rm -rf /Applications/Termight.app

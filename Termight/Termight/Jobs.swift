@@ -425,6 +425,21 @@ final class JobStore: ObservableObject {
         refresh()
     }
 
+    /// A job that ran somewhere else (a live terminal session in the bar):
+    /// its output is written as a log, then it is kept like any other.
+    func addFinished(command: String, status: String, startedAt: Date, cwd: String, output: String) -> Job {
+        let saved = Saved(id: UUID(), command: command, status: status, startedAt: startedAt, finishedAt: Date(), cwd: cwd)
+        let url = Self.logDir.appendingPathComponent("\(saved.id.uuidString).log")
+        let fm = FileManager.default
+        try? fm.createDirectory(at: Self.logDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // The same header the core writes; a log is at most 1 MB.
+        let text = "$ \(command)\n\(status)\n" + String(output.suffix(1_000_000))
+        fm.createFile(atPath: url.path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600])
+        let job = Job(saved: saved)
+        add(job)
+        return job
+    }
+
     func add(_ job: Job) {
         jobs.insert(job, at: 0)
         refresh()
