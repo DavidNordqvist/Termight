@@ -22,9 +22,9 @@ floating bar.
 - Works from Spotlight and Shortcuts, once you allow it in Settings
 - Updates itself
 
-| Needs a real terminal | Search history with ⌃R |
+| vim and Python in tabs inside the bar | Search history with ⌃R |
 |---|---|
-| ![Blue dot: needs a real terminal](docs/images/terminal.png) | ![History search](docs/images/search.png) |
+| ![vim editing a script in a tab, with Save and Quit buttons below](docs/images/terminal.png) | ![History search showing the selected command's saved output](docs/images/search.png) |
 
 ## Snippets
 
