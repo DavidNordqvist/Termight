@@ -115,6 +115,12 @@ final class Launcher: NSObject, NSWindowDelegate {
         model.selectTab(session.id)
     }
 
+    /// The tabs to reopen next time (Settings → Commands → Reopen tabs).
+    var tabsToKeep: [TabStore.Saved] { model.tabsToKeep }
+
+    /// Reopens tabs kept when Termight last quit.
+    func reopen(_ tabs: [TabStore.Saved]) { model.reopen(tabs) }
+
     /// Runs an alert about the bar's tabs with the bar kept on screen
     /// behind it, then gives the bar the keyboard back.
     func ask(_ alert: NSAlert) -> NSApplication.ModalResponse { model.ask(alert) }
@@ -597,11 +603,24 @@ final class LauncherModel: ObservableObject {
     @Published private(set) var sessions: [LiveSession] = []
     /// The tab shown: a session's, or nil for the bar's own (the typed
     /// command's output, history, messages).
-    @Published private(set) var currentTab: UUID?
+    @Published private(set) var currentTab: UUID? {
+        didSet {
+            // Whichever tab comes to the front has been seen, however it got there.
+            if currentTab == nil {
+                commandsActivity = false
+            } else if isVisible() {
+                live?.markSeen()
+            }
+        }
+    }
     /// The session shown, if a session's tab is.
     var live: LiveSession? { currentTab.flatMap { id in sessions.first { $0.id == id } } }
     /// Programs' tabs at most: ⌘2 to ⌘9 reach them all (⌘1 is the bar's own).
     static let maxTabs = 8
+    /// A command finished in the Commands tab while another tab was shown.
+    @Published private(set) var commandsActivity = false
+    /// ⌘F in a program's tab: the current match and how many there are.
+    @Published private(set) var liveFind: (index: Int, total: Int) = (0, 0)
     @Published private(set) var completions: [String] = []
     @Published private(set) var cwd: String
     @Published private(set) var focusToken = 0
@@ -686,6 +705,8 @@ final class LauncherModel: ObservableObject {
     }
 
     func prepareForShow(prefill: String? = nil, job shown: Job? = nil, files: [String] = [], cwd: String? = nil) {
+        // Before the tab changes: the match is selected in this tab's terminal.
+        if finding { live?.view.clearSearch() }
         if shown != nil || prefill != nil || !files.isEmpty || cwd != nil {
             // Something for the input (a job from the menu bar, Finder files,
             // a Spotlight snippet): the bar's own tab, so typing goes there,
@@ -704,6 +725,7 @@ final class LauncherModel: ObservableObject {
         exitSearch(restore: false)
         finding = false
         findLines = []
+        liveFind = (0, 0)
         shownBeforeBrowsing = nil
         prompt = nil
         newTab = false
@@ -718,6 +740,9 @@ final class LauncherModel: ObservableObject {
         history = History.load()
         historyIndex = nil
         focusToken += 1
+        // The tab in front is about to be seen.
+        live?.markSeen()
+        if currentTab == nil { commandsActivity = false }
     }
 
     func textChanged() {
@@ -754,7 +779,8 @@ final class LauncherModel: ObservableObject {
 
     func submit(_ mode: Submit) {
         if finding {
-            moveFind(1)
+            // In a terminal the newest text is at the bottom: Return goes up, to older matches.
+            moveFind(live != nil ? -1 : 1)
             return
         }
         if searching {
@@ -886,12 +912,28 @@ final class LauncherModel: ObservableObject {
             job = nil
             message = nil
             completions = []
-            let session = LiveSession(script: script, typed: line, cwd: cwd, environment: env)
-            session.onEnd = { [weak self] s, code, transcript in self?.liveEnded(s, code: code, transcript: transcript) }
-            sessions.append(session)
-            currentTab = session.id
-            session.start()
+            adopt(LiveSession(script: script, typed: line, cwd: cwd, environment: env), show: true)
         }
+    }
+
+    /// Gives a new session its tab (after the others) and starts it.
+    private func adopt(_ s: LiveSession, show: Bool) {
+        s.onEnd = { [weak self] s, code, transcript in self?.liveEnded(s, code: code, transcript: transcript) }
+        s.isSeen = { [weak self, weak s] in
+            guard let self, let s else { return false }
+            return self.isVisible() && self.currentTab == s.id
+        }
+        s.onAttention = { [weak self] s in
+            // In a background tab of a shown bar the dot says it; a hidden bar gets a notification.
+            guard let self, !self.isVisible() else { return }
+            Notifier.tabNeedsAttention(s.name)
+        }
+        sessions.append(s)
+        if show {
+            if finding { exitFind(stay: false) }
+            currentTab = s.id
+        }
+        s.start()
     }
 
     /// The program ended: its tab closes and its last screen becomes a
@@ -911,6 +953,8 @@ final class LauncherModel: ObservableObject {
         if !s.isShell { History.append(s.typed, status: status) }  // a ⌘T tab: nothing was typed
         let finished = AppState.shared.jobs.addFinished(command: s.typed, status: status, startedAt: s.startedAt,
                                                          cwd: s.cwd, output: transcript)
+        if !isVisible() { Notifier.commandFinished(s.isShell ? s.name : s.typed, status: status) }
+        if currentTab == s.id && finding { exitFind(stay: false) }
         sessions.remove(at: index)
         guard currentTab == s.id else {
             // A tab in the background: say so where you are.
@@ -928,9 +972,17 @@ final class LauncherModel: ObservableObject {
 
     /// Shows a session's tab, or the bar's own (nil), and gives it the keyboard.
     func selectTab(_ id: UUID?) {
-        currentTab = id.flatMap { id in sessions.contains { $0.id == id } ? id : nil }
+        let next = id.flatMap { id in sessions.contains { $0.id == id } ? id : nil }
+        if finding && next != currentTab { exitFind(stay: false) }
+        currentTab = next
         if currentTab != nil { newTab = false }
-        if let live { live.focus() } else { refocus() }
+        if let live {
+            live.markSeen()
+            live.focus()
+        } else {
+            commandsActivity = false
+            refocus()
+        }
     }
 
     /// ⌘1: the bar's own tab; ⌘2 to ⌘9: the programs' tabs, in order.
@@ -969,11 +1021,68 @@ final class LauncherModel: ObservableObject {
             showFlash("\(Self.maxTabs) tabs at most: close one first (⌘W)")
             return
         }
-        let session = LiveSession(script: nil, typed: Self.shellName, cwd: cwd, environment: [:])
-        session.onEnd = { [weak self] s, code, transcript in self?.liveEnded(s, code: code, transcript: transcript) }
-        sessions.append(session)
-        currentTab = session.id
-        session.start()
+        adopt(LiveSession(script: nil, typed: Self.shellName, cwd: cwd, environment: [:]), show: true)
+    }
+
+    /// Drops the dragged tab where `target` is: after it when moved right,
+    /// before it when moved left. ⌘2 to ⌘9 follow the new order.
+    @discardableResult
+    func moveTab(_ id: UUID, to target: UUID) -> Bool {
+        guard id != target,
+              let from = sessions.firstIndex(where: { $0.id == id }),
+              let to = sessions.firstIndex(where: { $0.id == target }) else { return false }
+        sessions.insert(sessions.remove(at: from), at: to)
+        return true
+    }
+
+    /// Move Left / Move Right in a tab's menu.
+    func moveTab(_ s: LiveSession, by step: Int) {
+        guard let i = sessions.firstIndex(where: { $0 === s }), sessions.indices.contains(i + step) else { return }
+        sessions.swapAt(i, i + step)
+    }
+
+    /// Rename… in a tab's menu. Empty: named after its program again.
+    func renameTab(_ s: LiveSession) {
+        selectTab(s.id)
+        let alert = NSAlert()
+        alert.messageText = "Rename the tab"
+        alert.informativeText = "Leave it empty to name the tab after the program running in it."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        // Empty unless it has a name of its own: Rename alone mustn't pin the program's name.
+        field.stringValue = s.customName ?? ""
+        field.placeholderString = s.program ?? Self.shellName
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        defer { s.focus() }
+        guard ask(alert) == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        s.customName = name.isEmpty ? nil : String(name.prefix(40))
+    }
+
+    /// The tabs as they'll reopen next time, in order, with the one in front marked.
+    var tabsToKeep: [TabStore.Saved] {
+        sessions.map { s in
+            var t = s.saved
+            t.current = s.id == currentTab
+            return t
+        }
+    }
+
+    /// Reopens kept tabs: each a shell in its folder (home if the folder is
+    /// gone), with its command typed at the prompt, not run.
+    func reopen(_ tabs: [TabStore.Saved]) {
+        for t in tabs.prefix(max(Self.maxTabs - sessions.count, 0)) {
+            var isDir: ObjCBool = false
+            let dir = FileManager.default.fileExists(atPath: t.cwd, isDirectory: &isDir) && isDir.boolValue
+                ? t.cwd : NSHomeDirectory()
+            let s = LiveSession(script: nil, typed: Self.shellName, cwd: dir, environment: [:])
+            s.customName = t.name
+            if let c = t.command { s.typeAtPrompt(c) }
+            adopt(s, show: t.current)
+        }
     }
 
     /// ⌃Tab, ⌃⇧Tab: the next or previous tab, the bar's own first.
@@ -1054,6 +1163,8 @@ final class LauncherModel: ObservableObject {
                 Prefs.d.set(dir, forKey: Prefs.lastCwd)
             }
         }
+        // Shown in the Commands tab, but another tab is in front: a dot on Commands.
+        if job === j && currentTab != nil && j.watchEvery == nil { commandsActivity = true }
         let onScreen = isVisible() && job === j
         if !onScreen && j.watchEvery == nil {  // a watch ends because you stopped it
             if job === j { unseenResult = true }
@@ -1207,15 +1318,25 @@ final class LauncherModel: ObservableObject {
             exitFind()
             return
         }
-        guard job != nil, !searching, prompt == nil else { return }
+        // In a program's tab, its terminal: what's on screen and above it.
+        guard job != nil || live != nil, !searching, prompt == nil else { return }
         textBeforeFind = text
         finding = true
         completions = []
         setText("")
         updateFind()
+        refocus()  // typing goes to the input, not the program
     }
 
     private func updateFind() {
+        if let s = live {
+            s.view.clearSearch()
+            guard !text.isEmpty else { liveFind = (0, 0); return }
+            // Starts at the bottom: the newest match first.
+            s.view.findPrevious(text)
+            liveFind = s.view.searchMatchSummary(text)
+            return
+        }
         guard let j = job, !text.isEmpty else {
             findLines = []
             return
@@ -1228,18 +1349,42 @@ final class LauncherModel: ObservableObject {
     }
 
     private func moveFind(_ delta: Int) {
+        if let s = live {
+            // ↑ (and Return): up to older text; ↓: down to newer.
+            // SwiftTerm wraps around; stop at the oldest and newest match instead.
+            let at = text.isEmpty ? (index: 0, total: 0) : s.view.searchMatchSummary(text)
+            let atEnd = at.total > 0 && (delta < 0 ? at.index == 1 : at.index == at.total)
+            let found = !text.isEmpty && !atEnd
+                && (delta < 0 ? s.view.findPrevious(text) : s.view.findNext(text))
+            if !found { NSSound.beep() }
+            liveFind = text.isEmpty ? (0, 0) : s.view.searchMatchSummary(text)
+            return
+        }
         guard !findLines.isEmpty else { NSSound.beep(); return }
         findIndex = (findIndex + delta + findLines.count) % findLines.count
     }
 
-    private func exitFind() {
+    /// `stay`: on this tab, so its terminal gets the keyboard back. Not when
+    /// another tab (or a closing one) is next: that would take the keyboard from it.
+    private func exitFind(stay: Bool = true) {
         finding = false
         findLines = []
+        liveFind = (0, 0)
         setText(textBeforeFind)
+        if let s = live {
+            s.view.clearSearch()
+            if stay { s.focus() }
+        }
     }
 
     /// A line under the output's header: where find is, or what a comparison shows.
     var outputNote: String? {
+        if finding && live != nil {
+            if text.isEmpty { return "Type to find · Return or ↑ older · ↓ newer · Esc ends" }
+            if liveFind.total == 0 { return "No matches" }
+            let at = liveFind.index > 0 ? "Match \(liveFind.index) of \(liveFind.total)" : "\(liveFind.total) matches"
+            return "\(at) · Return or ↑ older · ↓ newer · Esc ends"
+        }
         if finding {
             if text.isEmpty { return "Type to find · Return or ↓ next · ↑ previous · Esc ends" }
             if findLines.isEmpty { return "No matches" }
@@ -1547,14 +1692,17 @@ struct LauncherView: View {
 
     /// Invisible buttons carrying the panel's ⌘/⌃ shortcuts. Key equivalents
     /// reach these before the focused view, so while a program runs in the
-    /// bar only ⌘P stays: ⌃R (redo in vim, reverse search in a shell) and the
+    /// bar only ⌘P and ⌘F (find in its terminal) stay: ⌃R (redo in vim, reverse search in a shell) and the
     /// rest go to the program, and act on jobs, which aren't shown then.
     @ViewBuilder private var shortcuts: some View {
         if model.live != nil {
-            Button("") { model.pinned.toggle() }.keyboardShortcut("p", modifiers: .command)
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
+            Group {
+                Button("") { model.pinned.toggle() }.keyboardShortcut("p", modifiers: .command)
+                Button("") { model.toggleFind() }.keyboardShortcut("f", modifiers: .command)
+            }
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
         } else {
             jobShortcuts
         }

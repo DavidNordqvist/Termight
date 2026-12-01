@@ -142,6 +142,18 @@ enum Notifier {
         }
     }
 
+    /// A program in one of the bar's tabs rang the bell (asking something,
+    /// done building) while the bar was hidden.
+    static func tabNeedsAttention(_ name: String) {
+        guard Prefs.d.bool(forKey: Prefs.notifyOnFinish) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(name) needs attention"
+        content.body = "It rang the bell in a tab in Termight's bar."
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
     /// "Done" notification for a command that finished while the launcher was hidden.
     static func commandFinished(_ command: String, status: String) {
         guard Prefs.d.bool(forKey: Prefs.notifyOnFinish) else { return }

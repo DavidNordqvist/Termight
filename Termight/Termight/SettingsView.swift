@@ -341,6 +341,7 @@ private struct CommandSettings: View {
     @AppStorage(Prefs.requireValid) private var requireValid = true
     @AppStorage(Prefs.interactiveIn) private var interactiveIn = "bar"
     @AppStorage(Prefs.loadShellRC) private var loadShellRC = false
+    @AppStorage(Prefs.reopenTabs) private var reopenTabs = true
     @AppStorage(Prefs.allowShortcuts) private var allowShortcuts = false
     @AppStorage(Prefs.timeout) private var timeout = 300
     @AppStorage(Prefs.maxLines) private var maxLines = 500
@@ -363,6 +364,9 @@ private struct CommandSettings: View {
                 Text(interactiveIn == "bar"
                      ? "vim, ssh, top, sudo, git commit without -m and similar get a blue dot and run in a terminal inside the bar, with buttons for their common keys. ⌘Return opens any command in Terminal."
                      : "vim, ssh, top, sudo, git commit without -m and similar get a blue dot and open in Terminal. ⇧Return runs one in the bar instead.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Reopen tabs when Termight starts", isOn: $reopenTabs)
+                Text("Each tab comes back as a shell in its folder. A program's command is typed at the prompt for you, not run: press Return to start it again.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Allow Spotlight and Shortcuts to run commands", isOn: $allowShortcuts)
                 Text("Off: the Run Command and Run Snippet actions do nothing. On: they run with no confirmation, including from a shortcut or automation you did not write yourself.")

@@ -13,7 +13,8 @@ floating bar.
 - Runs commands from a hotkey bar, with color output, history (⌃R) and Tab completion
 - Tells you before you press Return whether a command will work
 - Runs anything that needs a real terminal (`vim`, `ssh`, `top`) in a terminal
-  inside the bar, with buttons for each program's common keys
+  inside the bar, with buttons for each program's common keys, in tabs that
+  show when something happens in them and reopen after a restart
 - Runs several commands at once and lists them in the menu bar
 - Watches a command with ⌥Return, rerunning it every few seconds
 - Keeps a command's output in the menu bar, like your IP or a build status

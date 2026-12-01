@@ -77,6 +77,9 @@ struct MenuBarMenu: View {
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = AppState.shared  // builds the launcher, registers the hotkey, applies Dock setting
+        // The tabs open when Termight last quit, as shells in their folders.
+        let kept = TabStore.take()
+        if Prefs.d.bool(forKey: Prefs.reopenTabs) { AppState.shared.launcher.reopen(kept) }
         UNUserNotificationCenter.current().delegate = self
         if Prefs.d.bool(forKey: Prefs.notifyOnFinish) { Notifier.requestPermission() }
         SnippetIndex.reindex(SnippetStore.load())
@@ -91,6 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Terminal does; viewers like less or top just close.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let launcher = AppState.shared.launcher
+        // As they are now: asking below brings a tab to the front.
+        keptTabs = launcher.tabsToKeep
         let risky = launcher.liveSessions.filter(\.mayLoseWork)
         guard let first = risky.first else { return .terminateNow }
         let names = risky.map { $0.program ?? "a program" }
@@ -106,11 +111,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         alert.buttons[1].keyEquivalent = "\u{1b}"
-        return launcher.ask(alert) == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        guard launcher.ask(alert) == .alertFirstButtonReturn else {
+            keptTabs = nil
+            return .terminateCancel
+        }
+        return .terminateNow
     }
+
+    /// The tabs to reopen, taken before quitting asked about any of them.
+    private var keptTabs: [TabStore.Saved]?
 
     /// Quitting must not leave commands running with nothing to show or stop them.
     func applicationWillTerminate(_ notification: Notification) {
+        // Before the tabs' programs stop, while their folders can still be read.
+        TabStore.save(Prefs.d.bool(forKey: Prefs.reopenTabs) ? keptTabs ?? AppState.shared.launcher.tabsToKeep : [])
         AppState.shared.jobs.cancelAll()
     }
 

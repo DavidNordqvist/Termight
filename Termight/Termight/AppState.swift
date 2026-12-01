@@ -22,6 +22,8 @@ enum Prefs {
     /// Where a command that needs a real terminal runs: "bar" or "terminal".
     static let interactiveIn = "interactiveIn"
     static let loadShellRC = "loadShellRC"
+    /// Reopen the bar's tabs (shells in their folders) when Termight starts.
+    static let reopenTabs = "reopenTabs"
     static let notifyOnFinish = "notifyOnFinish"
     static let allowShortcuts = "allowShortcuts"
     static let lastCwd = "lastCwd"
@@ -59,6 +61,7 @@ enum Prefs {
             requireValid: true,
             interactiveIn: "bar",
             loadShellRC: false,
+            reopenTabs: true,
             notifyOnFinish: true,
             // Off until the user says so: a shortcut can run without anyone looking.
             allowShortcuts: false,

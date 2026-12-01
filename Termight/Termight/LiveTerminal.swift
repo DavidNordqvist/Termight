@@ -8,6 +8,7 @@
 
 import AppKit
 import Darwin
+import os
 import SwiftTerm
 import SwiftUI
 
@@ -28,6 +29,19 @@ final class LiveSession: ObservableObject, Identifiable, LocalProcessTerminalVie
     private(set) var stopped = false
     var onEnd: ((LiveSession, Int32?, String) -> Void)?
 
+    /// The tab's own name, given with Rename; nil: named after its program.
+    @Published var customName: String?
+    /// What the tab is called: its own name, else the program in front.
+    var name: String { customName ?? program ?? Self.firstWord(typed) ?? "program" }
+
+    /// What happened in the tab while nobody was looking at it.
+    enum Activity: Comparable { case none, output, attention }
+    @Published private(set) var activity: Activity = .none
+    /// Whether the tab is on screen now (in front, in a shown bar). Set by the bar.
+    var isSeen: () -> Bool = { false }
+    /// The program rang the bell (a question, a finished build) while the tab wasn't seen.
+    var onAttention: ((LiveSession) -> Void)?
+
     /// nil: an interactive shell (a new tab, ⌘T).
     private let script: String?
     private let environment: [String: String]
@@ -35,6 +49,12 @@ final class LiveSession: ObservableObject, Identifiable, LocalProcessTerminalVie
     private var ended = false
     /// Stands between the terminal and the view; refuses clipboard access.
     private let guardian: ClipboardGuard
+    /// Typed at the shell's prompt once it shows, without Return (a reopened tab).
+    private var pendingInput: String?
+    private var lastOutput = Date.distantPast
+    /// The command a reopened tab was given: kept for the next reopen too,
+    /// even if it wasn't run this time.
+    private var reopenCommand: String?
 
     /// Lines kept above the screen: the saved transcript is these plus the
     /// screen (the job log is capped at 1 MB anyway).
@@ -62,6 +82,78 @@ final class LiveSession: ObservableObject, Identifiable, LocalProcessTerminalVie
         guardian = ClipboardGuard(view)
         view.terminalDelegate = guardian
         view.processDelegate = self
+        guardian.onBell = { [weak self] in self?.noteBell() }
+        // Every batch the program prints, whether or not its tab is drawn.
+        // Called on the terminal's reading thread: one note to the main
+        // thread at a time, however fast the program prints.
+        let queued = OSAllocatedUnfairLock(initialState: false)
+        view.setProcessOutputHandler { [weak self] in
+            let first = queued.withLock { q in
+                defer { q = true }
+                return !q
+            }
+            guard first else { return }
+            DispatchQueue.main.async {
+                queued.withLock { $0 = false }
+                MainActor.assumeIsolated { self?.noteOutput() }
+            }
+        }
+    }
+
+    // MARK: Activity
+
+    /// The tab is being looked at: what happened in it has been seen.
+    func markSeen() {
+        if activity != .none { activity = .none }
+    }
+
+    private func noteOutput() {
+        lastOutput = Date()
+        // Not the first prompt or screen: a tab that just opened has nothing new.
+        guard activity == .none, !ended, Date().timeIntervalSince(startedAt) > 1.5, !isSeen() else { return }
+        activity = .output
+    }
+
+    private func noteBell() {
+        guard !ended, !isSeen(), activity != .attention else { return }
+        activity = .attention
+        onAttention?(self)
+    }
+
+    /// Types `line` at the shell's prompt when it shows, without running it.
+    /// Control characters are left out, so nothing in it can press Return.
+    /// Kept for the next reopen too, as long as the tab stays open: it's
+    /// what the tab is for (a server, a session).
+    func typeAtPrompt(_ line: String) {
+        let clean = String(line.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }.map(Character.init))
+        guard !clean.isEmpty else { return }
+        pendingInput = clean
+        reopenCommand = clean
+    }
+
+    /// The folder the tab's shell is in now (it may have run cd), else the one it started in.
+    var currentDirectory: String {
+        let pid = view.process.shellPid
+        guard pid > 0, !ended else { return cwd }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return cwd }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { raw in
+            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+        }
+        return path.isEmpty ? cwd : path
+    }
+
+    /// The typed line is what runs: not a snippet, which the core rewrites
+    /// (and which needs values, maybe secrets, that aren't kept).
+    private var ranAsTyped: Bool { script == typed && environment.isEmpty }
+
+    /// What reopens this tab next time: a shell in its folder, with its
+    /// command typed at the prompt. Not a snippet's, nor one typed with a
+    /// leading space (kept out of history, so out of this file too).
+    var saved: TabStore.Saved {
+        let command = isShell ? reopenCommand : ranAsTyped && !typed.hasPrefix(" ") ? typed : nil
+        return TabStore.Saved(command: command, cwd: currentDirectory, name: customName)
     }
 
     /// Runs the script the way Terminal would: the login shell, interactive,
@@ -194,9 +286,27 @@ final class LiveSession: ObservableObject, Identifiable, LocalProcessTerminalVie
 
     private func updateProgram() {
         guard !ended else { return }
+        typePendingIfReady()
         // A program macOS won't name (top runs as root): the typed command's.
         let p = Self.foreground(fd: view.process.childfd) ?? Self.firstWord(typed)
         if p != program { program = p }
+    }
+
+    /// A reopened tab's command goes in only once the shell's line editor
+    /// has the terminal: the shell itself in front (not a startup file's
+    /// program), bracketed paste on (zsh and bash 5.1+ turn it on when
+    /// their line editor starts, not before: a startup file's y/n question
+    /// can't take the text), and nothing printed for a moment. Sent as a
+    /// paste, so the shell inserts it as text, never as keys. A shell that
+    /// never turns paste mode on (bash 3.2) gets nothing typed.
+    private func typePendingIfReady() {
+        guard let input = pendingInput else { return }
+        let fd = view.process.childfd, pid = view.process.shellPid
+        guard fd >= 0, pid > 0, tcgetpgrp(fd) == pid,
+              Date().timeIntervalSince(lastOutput) > 0.2,
+              view.terminalStateSnapshot().bracketedPasteMode else { return }
+        pendingInput = nil
+        view.send(data: ArraySlice(Array(("\u{1b}[200~" + input + "\u{1b}[201~").utf8)))
     }
 
     /// The name of the program the terminal's keys go to. With a pipeline or
@@ -247,6 +357,7 @@ final class LiveSession: ObservableObject, Identifiable, LocalProcessTerminalVie
 @MainActor
 final class ClipboardGuard: TerminalViewDelegate {
     private weak var view: LocalProcessTerminalView?
+    var onBell: (() -> Void)?
 
     init(_ view: LocalProcessTerminalView) { self.view = view }
 
@@ -270,7 +381,10 @@ final class ClipboardGuard: TerminalViewDelegate {
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         view?.requestOpenLink(source: source, link: link, params: params)
     }
-    func bell(source: TerminalView) { view?.bell(source: source) }
+    func bell(source: TerminalView) {
+        view?.bell(source: source)
+        onBell?()
+    }
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) { view?.iTermContent(source: source, content: content) }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) { view?.rangeChanged(source: source, startY: startY, endY: endY) }
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
@@ -387,6 +501,8 @@ struct LiveSessionView: View {
                 Spacer()
                 if let f = model.flash {
                     Text(f).foregroundStyle(.orange)
+                } else if model.finding, let note = model.outputNote {
+                    Text(note).lineLimit(1)
                 } else {
                     TimelineView(.periodic(from: session.startedAt, by: 1)) { ctx in
                         Text(Self.elapsed(since: session.startedAt, now: ctx.date))
@@ -439,6 +555,7 @@ struct TabStripView: View {
                 } label: {
                     Image(systemName: "chevron.forward").font(.system(size: 10, weight: .semibold))
                     Text("Commands")
+                    if model.commandsActivity { ActivityDot(activity: .output) }
                 }
                 .id("commands")
                 ForEach(Array(model.sessions.enumerated()), id: \.element.id) { i, s in
@@ -521,7 +638,9 @@ struct SideScroller<Content: View>: View {
     }
 }
 
-/// One program's tab: its name, ⌘n, and × to close it.
+/// One program's tab: its name, a dot when something happened in it while
+/// it wasn't shown, ⌘n, and × to close it. Drag it to move it; right-click
+/// to rename, move or close it.
 private struct SessionTab: View {
     @ObservedObject var session: LiveSession
     let number: Int
@@ -530,11 +649,12 @@ private struct SessionTab: View {
 
     var body: some View {
         let selected = model.currentTab == session.id
-        let name = session.program ?? LiveSession.firstWord(session.typed) ?? "program"
-        tab(selected: selected, help: "$ \(session.typed) (⌘\(number))") {
+        let name = session.name
+        tab(selected: selected, help: "$ \(session.typed) (⌘\(number))\(Self.note(session.activity))") {
             model.selectTab(session.id)
         } label: {
             Text(name).lineLimit(1)
+            if session.activity != .none { ActivityDot(activity: session.activity) }
             Button {
                 model.closeTab(session)
             } label: {
@@ -545,6 +665,43 @@ private struct SessionTab: View {
             .help("Close the tab (⌘W): stops \(name)")
         }
         .onHover { hovering = $0 }
+        .draggable(session.id.uuidString) {
+            Text(name).font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, 3)
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
+            return model.moveTab(id, to: session.id)
+        }
+        .contextMenu {
+            Button("Rename…") { model.renameTab(session) }
+            Button("Move Left") { model.moveTab(session, by: -1) }
+                .disabled(model.sessions.first === session)
+            Button("Move Right") { model.moveTab(session, by: 1) }
+                .disabled(model.sessions.last === session)
+            Divider()
+            Button("Close Tab") { model.closeTab(session) }
+        }
+    }
+
+    private static func note(_ a: LiveSession.Activity) -> String {
+        switch a {
+        case .none: ""
+        case .output: " · new output"
+        case .attention: " · rang the bell"
+        }
+    }
+}
+
+/// Something happened in a tab that wasn't shown: new output (the accent
+/// color), or the bell (orange: a question, a finished build).
+struct ActivityDot: View {
+    let activity: LiveSession.Activity
+
+    var body: some View {
+        Circle()
+            .fill(activity == .attention ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint))
+            .frame(width: 6, height: 6)
+            .accessibilityLabel(activity == .attention ? "rang the bell" : "new output")
     }
 }
 
@@ -734,5 +891,44 @@ enum KeyBar {
         default:
             return Bar(title: title, keys: [interrupt, Key(label: "End input", shown: "⌃D", input: ctrl("d"))])
         }
+    }
+}
+
+/// The bar's tabs, kept when Termight quits so they reopen when it starts
+/// (Settings → Commands → "Reopen tabs"): tabs.json next to the snippets,
+/// readable by this user only, since it names folders and commands.
+enum TabStore {
+    struct Saved: Codable, Equatable {
+        /// Typed at the reopened shell's prompt, not run. nil: just the shell.
+        var command: String?
+        var cwd: String
+        var name: String?
+        var current = false
+    }
+
+    static var url: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Termight/tabs.json")
+    }
+
+    /// Replaces what's kept; nothing to keep removes the file.
+    static func save(_ tabs: [Saved]) {
+        let fm = FileManager.default
+        guard !tabs.isEmpty, let data = try? JSONEncoder().encode(tabs) else {
+            try? fm.removeItem(at: url)
+            return
+        }
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                attributes: [.posixPermissions: 0o700])
+        guard fm.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// What was kept, removed as it's read: tabs reopen once, not on every start.
+    static func take() -> [Saved] {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let data = try? Data(contentsOf: url),
+              let tabs = try? JSONDecoder().decode([Saved].self, from: data) else { return [] }
+        return tabs
     }
 }

@@ -61,6 +61,21 @@ the bar. Type in it as you would in Terminal.
 - Tab keys: ⌘1 goes to the Commands tab, ⌘2 to ⌘9 go to the other tabs in
   order, ⌃Tab and ⌃⇧Tab go to the next and previous tab, and ⌘W closes the
   program's tab. Clicking a tab works too, and its × closes it.
+- A dot on a tab you're not looking at says something happened there: blue
+  when its program printed something new, orange when it rang the bell
+  (a prompt waiting for an answer, a build that's done, depending on the
+  program). The Commands tab gets a blue dot when a command finishes there
+  while another tab is in front. Opening the tab clears its dot.
+- With the bar hidden, a notification says when a tab's program ends or
+  rings the bell, if "Notify when a command finishes in the background" is
+  on (Settings → General).
+- Drag a tab to move it; ⌘2 to ⌘9 follow the new order. Right-click a tab to
+  rename it, move it left or right, or close it. A renamed tab keeps its name
+  whatever runs in it; rename it to nothing to name it after its program
+  again.
+- ⌘F finds text in the tab's terminal, on screen and in the lines above it,
+  in the input at the top. It starts at the newest match: Return or ↑ goes
+  to older ones, ↓ to newer ones, and Esc ends it.
 - In a narrow bar the tabs and the key buttons scroll sideways: an arrow at
   the left or right end shows there are more, and clicking it scrolls. The
   tab you're on is kept in view, and the terminal's text wraps to the bar's
@@ -81,11 +96,24 @@ the bar. Type in it as you would in Terminal.
 - Quitting Termight while programs run asks first if any could lose work
   (an editor, a Python or `ssh` session), naming them. A viewer such as
   `less`, `man` or `top` just closes.
+- When Termight starts again (after you quit it, or after it updates
+  itself), its tabs come back in the same order, each as a shell in the
+  folder it was in, with its name, and the tab that was in front is in front
+  again. A tab that ran a command has the command typed at its prompt, not
+  run: press Return to start it again. The command stays with its tab, so
+  a server's tab offers it again after every restart until you close the
+  tab. It's typed once the shell is idle and ready for typing (zsh, or bash
+  5.1 and later), which skips a plain `read` question in your startup files.
+  A question asked with zsh's line editor (`vared`) can still get the command
+  as its answer; Termight never presses Return, so check before you do. With
+  macOS's own bash 3.2 the tab comes back as just the shell. A snippet's tab, or a
+  command typed with a leading space, comes back as just the shell too. Turn
+  this off in Settings → Commands → "Reopen tabs when Termight starts".
 - A snippet with a secret runs there too: the secret is in the program's
   environment, never in a script. If the program prints it, it shows on the
   terminal's screen; the saved job has `••••` instead.
 - ⌃R, ⌘K and the bar's other shortcuts go to the program while its tab is in
-  front. Only ⌘P (pin) and the tab keys stay with the bar.
+  front. Only ⌘P (pin), ⌘F (find) and the tab keys stay with the bar.
 - Programs can't read or replace your clipboard by printing escape codes
   (OSC 52), as some terminals allow.
 
@@ -287,6 +315,7 @@ Everything stays on your Mac, in files only your user can read:
 | `~/Library/Logs/termight/last.log` | Output of the last command, up to 1 MB |
 | `~/Library/Logs/termight/jobs/` | Output of recent commands run in the bar, kept across restarts so ↑↓, ⌃R and ⌘D can use it: up to 1 MB each, the last 100 commands plus up to 5 you keep with ⌘K, and never more than 10 MB in all, so a few large outputs push older ones out sooner (the oldest go first) |
 | `~/Library/Application Support/Termight/snippets.tsv` | Your snippets |
+| `~/Library/Application Support/Termight/tabs.json` | The bar's tabs when Termight quit (folder, name, command), removed when they reopen |
 | `~/Library/Caches/termight/` | Your login shell's PATH and alias names |
 | Login keychain | Snippet secrets |
 
