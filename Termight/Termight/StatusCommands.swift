@@ -92,8 +92,14 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     func update(_ new: StatusCommand) {
-        let rerun = new.command != item.command || new.interval != item.interval
+        let changed = new.command != item.command
+        let rerun = changed || new.interval != item.interval
         item = new
+        if changed {
+            // The old command's result isn't this one's.
+            (status, lines, lastRun) = ("", [], nil)
+            setTitle("…")
+        }
         if rerun {
             schedule()
             refresh()
@@ -125,6 +131,13 @@ final class StatusBar: NSObject, NSMenuDelegate {
                    "TERMIGHT_LINES": "25"]
         current = Task {
             let out = (try? await Runner.run(command, strictValues: true, environment: env)) ?? "✗ termight-core missing"
+            guard !Task.isCancelled else { return }  // removed from the menu bar
+            guard command == item.command else {
+                // Edited during the run: drop this result and run the new command now.
+                current = nil
+                refresh()
+                return
+            }
             var all = out.components(separatedBy: "\n")
             status = all.isEmpty ? "" : all.removeFirst()
             lines = all.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -135,6 +148,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     private func showResult() {
+        guard lastRun != nil else { return }  // no result of this command yet
         let failed = status.hasPrefix("✗")
         let first = lines.first ?? (failed ? "" : "—")
         var title = item.label.isEmpty ? first : first.isEmpty ? item.label : "\(item.label) \(first)"

@@ -126,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Before the tabs' programs stop, while their folders can still be read.
         TabStore.save(Prefs.d.bool(forKey: Prefs.reopenTabs) ? keptTabs ?? AppState.shared.launcher.tabsToKeep : [])
         AppState.shared.jobs.cancelAll()
+        Updater.shared.installWhileQuitting()
     }
 
     /// A snippet chosen from Spotlight's results opens the launcher with it filled in.

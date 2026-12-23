@@ -264,6 +264,8 @@ seconds to once a day). Click the item for more of the output, Refresh Now, or
 Open in Termight.
 
 - They run by themselves, so keep them quick and harmless.
+- A command is saved, and first runs, when you press Return (or click the
+  return arrow beside it), never while you type it.
 - Each run is limited to 60 seconds (less for short intervals).
 - They write no history and no logs.
 - Snippets work, but extra words beyond a snippet's placeholders are refused,

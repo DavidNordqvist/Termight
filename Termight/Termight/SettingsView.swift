@@ -589,6 +589,38 @@ private struct SecretList: View {
     }
 }
 
+/// A menu bar command being typed. It runs as soon as it's saved, so it is
+/// saved only by Return or its button: saving each keystroke would run every
+/// half-typed command on the way (`rm -rf ~/` before `rm -rf ~/old`).
+private struct CommandField: View {
+    @Binding var command: String
+    @State private var draft: String
+
+    init(command: Binding<String>) {
+        _command = command
+        _draft = State(initialValue: command.wrappedValue)
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField("e.g. ipconfig getifaddr en0", text: $draft)
+                .font(.system(.body, design: .monospaced))
+                .onSubmit(save)
+            if draft != command {
+                Button(action: save) { Image(systemName: "return") }
+                    .buttonStyle(.borderless)
+                    .help("Save and run (Return)")
+                    .accessibilityLabel("Save and run")
+            }
+        }
+        .onChange(of: command) { draft = command }
+    }
+
+    private func save() {
+        if draft != command { command = draft }
+    }
+}
+
 /// Commands whose output stays in the menu bar.
 private struct MenuBarSettings: View {
     @ObservedObject private var store = StatusCommands.shared
@@ -596,7 +628,7 @@ private struct MenuBarSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Each command gets its own item in the menu bar, showing the first line of its output, and runs again on its schedule. Click an item for the rest of the output. Snippets work here too.")
+            Text("Each command gets its own item in the menu bar, showing the first line of its output, and runs again on its schedule. Click an item for the rest of the output. Snippets work here too. Press Return to save a command and run it.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Table($store.items, selection: $selection) {
@@ -605,8 +637,7 @@ private struct MenuBarSettings: View {
                 }
                 .width(min: 60, ideal: 80, max: 120)
                 TableColumn("Command") { $c in
-                    TextField("e.g. ipconfig getifaddr en0", text: $c.command)
-                        .font(.system(.body, design: .monospaced))
+                    CommandField(command: $c.command)
                 }
                 TableColumn("Every") { $c in
                     Stepper(value: $c.interval, in: StatusCommand.minInterval...86_400,

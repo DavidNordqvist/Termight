@@ -219,13 +219,15 @@ enum UpdateInstaller {
             && fm.isWritableFile(atPath: target.path)
     }
 
+    static func cannotReplace(_ target: URL) -> UpdateFailure {
+        UpdateFailure("Termight can't replace itself in \(target.deletingLastPathComponent().path). "
+                      + "Move it to Applications, or install the update from the release page.")
+    }
+
     /// Starts a helper that waits for process `pid` to end, swaps `staged`
     /// in for `target` (putting the old app back if that fails) and opens it.
     static func install(staged: URL, over target: URL, pid: Int32, relaunch: Bool = true) throws {
-        guard canReplace(target) else {
-            throw UpdateFailure("Termight can't replace itself in \(target.deletingLastPathComponent().path). "
-                                + "Move it to Applications, or install the update from the release page.")
-        }
+        guard canReplace(target) else { throw cannotReplace(target) }
         let script = """
             pid=$1 new=$2 dest=$3 work=$4
             i=0
@@ -378,9 +380,7 @@ final class Updater: ObservableObject {
             let staged = try await Task.detached {
                 try await UpdateInstaller.prepare(r, team: team, current: current)
             }.value
-            try UpdateInstaller.install(staged: staged, over: Bundle.main.bundleURL, pid: getpid())
-            Prefs.d.set(r.version, forKey: Prefs.pendingUpdate)
-            NSApp.terminate(nil)
+            try quitToInstall(r, staged: staged, over: Bundle.main.bundleURL)
         } catch {
             state = .failed(error.localizedDescription)
             NSApp.activate()
@@ -390,6 +390,39 @@ final class Updater: ObservableObject {
             a.addButton(withTitle: "Open Release Page")
             a.addButton(withTitle: "OK")
             if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(r.page) }
+        }
+    }
+
+    /// The checked app to swap in once quitting is certain.
+    private var staged: (app: URL, target: URL, version: String)?
+
+    /// Quits so `app` can replace `target`. Quitting may ask about the bar's
+    /// tabs, for any length of time, and be cancelled: the helper starts only
+    /// from applicationWillTerminate, and a cancel drops the download.
+    func quitToInstall(_ r: Release, staged app: URL, over target: URL) throws {
+        let work = app.deletingLastPathComponent()
+        guard UpdateInstaller.canReplace(target) else {
+            try? FileManager.default.removeItem(at: work)
+            throw UpdateInstaller.cannotReplace(target)
+        }
+        staged = (app, target, r.version)
+        NSApp.terminate(nil)
+        // Still here: quitting was cancelled. The update stays on offer.
+        staged = nil
+        try? FileManager.default.removeItem(at: work)
+        state = .available(r)
+    }
+
+    /// Termight is quitting: starts the helper if an update is waiting.
+    func installWhileQuitting() {
+        guard let s = staged else { return }
+        staged = nil
+        // Kept even if the helper can't start: the next launch reports it.
+        Prefs.d.set(s.version, forKey: Prefs.pendingUpdate)
+        do {
+            try UpdateInstaller.install(staged: s.app, over: s.target, pid: getpid())
+        } catch {
+            NSLog("Termight: could not start the update: \(error)")
         }
     }
 

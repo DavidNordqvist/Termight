@@ -371,10 +371,13 @@ fn run(raw: &str, stream: bool, strict: bool, color: bool, cwd: &Path, home: &Pa
         Some(pipe) => Box::new(pipe),
         None => reader,
     };
-    let secret_values: Vec<String> = std::env::vars()
+    let mut secret_values: Vec<String> = std::env::vars()
         .filter(|(k, v)| k.starts_with(snippet::SECRET_PREFIX) && v.chars().count() >= 4)
         .map(|(_, v)| v)
         .collect();
+    // Longest first: a secret that starts another one must not be replaced
+    // inside it, which would leave the rest of the longer one readable.
+    secret_values.sort_by_key(|v| std::cmp::Reverse(v.len()));
     let captured = Arc::new(Mutex::new(Capture::default()));
     // The reader and the waiter report here, so the loop below wakes the
     // moment the shell exits or its output ends instead of polling.
@@ -620,8 +623,14 @@ impl Redactor {
     const MASK: &'static [u8] = "••••".as_bytes();
 
     fn new(secrets: &[String]) -> Redactor {
+        let mut secrets: Vec<Vec<u8>> = secrets
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len())); // the longest match wins
         Redactor {
-            secrets: secrets.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            secrets,
             pending: Vec::new(),
         }
     }
@@ -632,43 +641,42 @@ impl Redactor {
         }
         let mut data = std::mem::take(&mut self.pending);
         data.extend_from_slice(chunk);
-        let mut out = self.replace(&data);
-        // The longest tail that is the start of some secret waits for more.
-        let hold = (1..=out.len().min(self.longest().saturating_sub(1)))
-            .rev()
-            .find(|&n| {
-                let tail = &out[out.len() - n..];
-                self.secrets
-                    .iter()
-                    .any(|s| s.len() > n && s.starts_with(tail))
-            })
-            .unwrap_or(0);
-        self.pending = out.split_off(out.len() - hold);
-        out
+        self.replace(&data, false)
     }
 
     /// Whatever is held back, once the output has ended.
     fn finish(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.pending)
+        let data = std::mem::take(&mut self.pending);
+        self.replace(&data, true)
     }
 
-    fn longest(&self) -> usize {
-        self.secrets.iter().map(Vec::len).max().unwrap_or(0)
-    }
-
-    fn replace(&self, data: &[u8]) -> Vec<u8> {
+    /// `data` with secrets masked. Unless `last`, stops where the rest could
+    /// be the start of a secret and holds that back, even if a shorter secret
+    /// already matches there: the next chunk may complete the longer one.
+    fn replace(&mut self, data: &[u8], last: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(data.len());
         let mut i = 0;
-        'outer: while i < data.len() {
-            for s in &self.secrets {
-                if !s.is_empty() && data[i..].starts_with(s) {
+        while i < data.len() {
+            let rest = &data[i..];
+            if !last
+                && self
+                    .secrets
+                    .iter()
+                    .any(|s| s.len() > rest.len() && s.starts_with(rest))
+            {
+                self.pending = rest.to_vec();
+                break;
+            }
+            match self.secrets.iter().find(|s| rest.starts_with(s)) {
+                Some(s) => {
                     out.extend_from_slice(Self::MASK);
                     i += s.len();
-                    continue 'outer;
+                }
+                None => {
+                    out.push(data[i]);
+                    i += 1;
                 }
             }
-            out.push(data[i]);
-            i += 1;
         }
         out
     }
@@ -1012,6 +1020,26 @@ mod tests {
         let long = format!("\x1b[{}mz", "1;".repeat(60));
         assert_eq!(String::from_utf8(f.push(long.as_bytes())).unwrap(), "z");
         assert_eq!(String::from_utf8(f.push(b"\x1b[?25ly")).unwrap(), "y");
+    }
+
+    /// A secret that starts another one, given in either order and split anywhere.
+    #[test]
+    fn redactor_masks_the_longest_of_overlapping_secrets() {
+        let text = "a=hunter2-prod b=hunter c=hunter2 hunter".as_bytes();
+        for secrets in [["hunter", "hunter2-prod"], ["hunter2-prod", "hunter"]] {
+            let secrets = secrets.map(String::from);
+            for cut in 0..=text.len() {
+                let mut r = Redactor::new(&secrets);
+                let mut out = r.push(&text[..cut]);
+                out.extend(r.push(&text[cut..]));
+                out.extend(r.finish());
+                assert_eq!(
+                    String::from_utf8(out).unwrap(),
+                    "a=•••• b=•••• c=••••2 ••••",
+                    "cut at {cut}"
+                );
+            }
+        }
     }
 
     #[test]
